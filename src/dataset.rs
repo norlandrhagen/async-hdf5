@@ -27,6 +27,8 @@ use crate::{btree, extensible_array, fixed_array};
 #[derive(Debug)]
 pub struct HDF5Dataset {
     name: String,
+    /// File offset of this dataset's object header (used to resolve HDF5 object references).
+    pub object_header_address: u64,
     header: ObjectHeader,
     reader: Arc<dyn AsyncFileReader>,
     /// Raw (uncached) reader for batch chunk data fetches.
@@ -49,6 +51,7 @@ impl HDF5Dataset {
     /// Create a new dataset by parsing metadata messages from its object header.
     pub fn new(
         name: String,
+        object_header_address: u64,
         header: ObjectHeader,
         reader: Arc<dyn AsyncFileReader>,
         raw_reader: Arc<dyn AsyncFileReader>,
@@ -101,6 +104,7 @@ impl HDF5Dataset {
 
         Ok(Self {
             name,
+            object_header_address,
             header,
             reader,
             raw_reader,

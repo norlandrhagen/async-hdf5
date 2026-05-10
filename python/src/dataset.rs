@@ -127,6 +127,11 @@ impl PyHDF5Dataset {
     }
 
     #[getter]
+    fn object_address(&self) -> u64 {
+        self.inner.object_header_address
+    }
+
+    #[getter]
     fn shape(&self) -> Vec<u64> {
         self.inner.shape().to_vec()
     }

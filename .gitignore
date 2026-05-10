@@ -28,6 +28,11 @@ Cargo.lock
 # Test data (downloaded by scripts)
 python/tests/data/
 
+# Python build artifacts
+__pycache__/
+*.py[cod]
+*.so
+
 # Added by cargo
 
 /target
