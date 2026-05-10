@@ -36,7 +36,11 @@ from zarr.core.group import GroupMetadata
 from zarr.core.metadata.v3 import ArrayV3Metadata
 
 from async_hdf5 import HDF5Dataset, HDF5File
-from async_hdf5._utils import assign_phony_dims, hdf5_filters_to_zarr_codecs
+from async_hdf5._utils import (
+    assign_phony_dims,
+    hdf5_filters_to_zarr_codecs,
+    resolve_dimension_names,
+)
 
 if TYPE_CHECKING:
     import asyncio
@@ -780,10 +784,37 @@ async def open_hdf5(
             continue
         datasets[name] = await target.dataset(name)
 
-    # Compute phony dimension names from shapes
-    dim_names_map = assign_phony_dims(
-        [(name, tuple(int(s) for s in ds.shape)) for name, ds in datasets.items()]
-    )
+    # Load dataset attributes (needed for DIMENSION_LIST resolution and fill values).
+    dataset_attrs: dict[str, dict[str, Any]] = {}
+    for name, ds in datasets.items():
+        dataset_attrs[name] = await ds.attributes()
+
+    # Build address → dataset name map for DIMENSION_LIST resolution.
+    addr_to_name: dict[int, str] = {
+        ds.object_address: name for name, ds in datasets.items()
+    }
+
+    # Resolve dimension names: prefer DIMENSION_LIST, fall back to phony dims.
+    phony_counter = [0]
+    dim_names_map: dict[str, tuple[str, ...]] = {}
+    needs_phony: list[tuple[str, tuple[int, ...]]] = []
+
+    for name, ds in datasets.items():
+        resolved = resolve_dimension_names(
+            name,
+            tuple(int(s) for s in ds.shape),
+            dataset_attrs[name],
+            addr_to_name,
+            phony_counter,
+        )
+        if resolved is not None:
+            dim_names_map[name] = resolved
+        else:
+            needs_phony.append((name, tuple(int(s) for s in ds.shape)))
+
+    if needs_phony:
+        phony_map = assign_phony_dims(needs_phony)
+        dim_names_map.update(phony_map)
 
     # Build lightweight metadata cache (no chunk indices!)
     dataset_infos: dict[str, _DatasetInfo] = {}
@@ -801,9 +832,9 @@ async def open_hdf5(
             stacklevel=2,
         )
 
-    # Load dataset attributes (async) — needed for _FillValue, scale_factor, etc.
-    for _, info in dataset_infos.items():
-        info.attributes = await info.hdf5_dataset.attributes()
+    # Store pre-loaded attributes.
+    for name, info in dataset_infos.items():
+        info.attributes = dataset_attrs[name]
 
     # Get group attributes
     group_attrs = await target.attributes()

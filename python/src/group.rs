@@ -142,5 +142,6 @@ pub(crate) fn attribute_value_to_py(
         AttributeValue::F64(v) => to_py!(v),
         AttributeValue::String(s) => s.into_pyobject(py).unwrap().into_any().unbind(),
         AttributeValue::Raw(v) => v.into_pyobject(py).unwrap().into_any().unbind(),
+        AttributeValue::ObjectRefs(v) => v.into_pyobject(py).unwrap().into_any().unbind(),
     }
 }

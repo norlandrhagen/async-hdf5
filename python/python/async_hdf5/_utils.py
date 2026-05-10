@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+# Sentinel value returned by Rust for an axis with no dimension scale.
+_NO_SCALE = 2**64 - 1  # u64::MAX
+
 
 def hdf5_filters_to_zarr_codecs(
     filters: list[dict[str, Any]],
@@ -93,3 +96,51 @@ def assign_phony_dims(
         result[varname] = tuple(dims)
 
     return result
+
+
+def resolve_dimension_names(
+    varname: str,
+    shape: tuple[int, ...],
+    attrs: dict[str, Any],
+    addr_to_name: dict[int, str],
+    phony_counter: list[int],
+) -> tuple[str, ...] | None:
+    """Resolve real dimension names using HDF5 dimension scale metadata.
+
+    Handles two cases:
+    - Dimension scale variables (``CLASS == "DIMENSION_SCALE"``): the variable
+      names its own single dimension after itself.
+    - Variables with ``DIMENSION_LIST``: each axis is named by the referenced
+      dimension scale dataset.
+
+    Args:
+        varname: Name of the dataset.
+        shape: Shape of the dataset.
+        attrs: Decoded attribute dict for the dataset.
+        addr_to_name: Map of object header address → dataset name.
+        phony_counter: Single-element list holding the next phony_dim index
+            (mutated in place so callers share a global counter).
+
+    Returns:
+        A tuple of dimension names, or ``None`` if no dimension metadata found.
+        Axes without a resolvable dimension scale get a ``phony_dim_N`` name.
+    """
+    # Dimension scale variables name their sole axis after themselves.
+    if attrs.get("CLASS") == "DIMENSION_SCALE" and len(shape) == 1:
+        return (varname,)
+
+    dim_list = attrs.get("DIMENSION_LIST")
+    if dim_list is None:
+        return None
+    if not isinstance(dim_list, list):
+        dim_list = [dim_list]
+
+    dims: list[str] = []
+    for addr in dim_list:
+        name = addr_to_name.get(int(addr)) if int(addr) != _NO_SCALE else None
+        if name is not None:
+            dims.append(name)
+        else:
+            dims.append(f"phony_dim_{phony_counter[0]}")
+            phony_counter[0] += 1
+    return tuple(dims)

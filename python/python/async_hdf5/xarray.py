@@ -334,7 +334,7 @@ async def _open_all_groups(
     import warnings
 
     from async_hdf5 import HDF5Dataset, HDF5File, HDF5Group
-    from async_hdf5._utils import assign_phony_dims
+    from async_hdf5._utils import assign_phony_dims, resolve_dimension_names
     from async_hdf5.zarr import HDF5Store, _DatasetInfo
 
     drop = set(drop_variables or ())
@@ -361,15 +361,41 @@ async def _open_all_groups(
 
     await _walk(target, "/")
 
-    # Phase 2: assign phony dims with a single global counter across ALL
-    # groups, keyed by "group_path/var_name" for uniqueness.
-    all_variables: list[tuple[str, tuple[int, ...]]] = []
+    # Phase 2: load dataset attributes and resolve dimension names.
+    # Attributes are needed for DIMENSION_LIST (dimension scale references).
+    # Build a file-global address→name map so references across groups resolve.
+    all_attrs: dict[str, dict[str, Any]] = {}
+    addr_to_name: dict[int, str] = {}
     for grp_path, (_grp, datasets) in collected.items():
         for name, ds in datasets.items():
             global_key = f"{grp_path}/{name}" if grp_path != "/" else f"/{name}"
-            all_variables.append((global_key, tuple(int(s) for s in ds.shape)))
+            all_attrs[global_key] = await ds.attributes()
+            addr_to_name[ds.object_address] = name
 
-    global_dims = assign_phony_dims(all_variables)
+    # Resolve dimension names: prefer DIMENSION_LIST, collect leftovers for
+    # phony assignment. Use a shared counter so phony names are file-global.
+    phony_counter = [0]
+    global_dims: dict[str, tuple[str, ...]] = {}
+    needs_phony: list[tuple[str, tuple[int, ...]]] = []
+
+    for grp_path, (_grp, datasets) in collected.items():
+        for name, ds in datasets.items():
+            global_key = f"{grp_path}/{name}" if grp_path != "/" else f"/{name}"
+            resolved = resolve_dimension_names(
+                name,
+                tuple(int(s) for s in ds.shape),
+                all_attrs[global_key],
+                addr_to_name,
+                phony_counter,
+            )
+            if resolved is not None:
+                global_dims[global_key] = resolved
+            else:
+                needs_phony.append((global_key, tuple(int(s) for s in ds.shape)))
+
+    if needs_phony:
+        phony_map = assign_phony_dims(needs_phony)
+        global_dims.update(phony_map)
 
     # Phase 3: build an HDF5Store per group.
     result: dict[str, HDF5Store] = {}
@@ -379,9 +405,9 @@ async def _open_all_groups(
         for name, ds in datasets.items():
             global_key = f"{grp_path}/{name}" if grp_path != "/" else f"/{name}"
             try:
-                dataset_infos[name] = _DatasetInfo(
-                    ds, dimension_names=global_dims[global_key]
-                )
+                info = _DatasetInfo(ds, dimension_names=global_dims[global_key])
+                info.attributes = all_attrs[global_key]
+                dataset_infos[name] = info
             except (ValueError, TypeError) as exc:
                 skipped.append((name, str(exc)))
 

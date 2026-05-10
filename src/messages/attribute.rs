@@ -36,6 +36,11 @@ pub enum AttributeValue {
     String(String),
     /// Raw bytes (for types we don't decode).
     Raw(Vec<u8>),
+    /// HDF5 object reference addresses (from DIMENSION_LIST).
+    ///
+    /// One address per dataset axis; `u64::MAX` means no dimension scale for
+    /// that axis.
+    ObjectRefs(Vec<u64>),
 }
 
 impl AttributeValue {
@@ -54,6 +59,7 @@ impl AttributeValue {
             AttributeValue::F64(v) => v.len() == 1,
             AttributeValue::String(_) => true,
             AttributeValue::Raw(_) => true,
+            AttributeValue::ObjectRefs(v) => v.len() == 1,
         }
     }
 
@@ -232,6 +238,58 @@ impl AttributeMessage {
                 let s = s.split('\0').next().unwrap_or("").to_string();
                 Ok(AttributeValue::String(s))
             }
+
+            // DIMENSION_LIST: VL array of object references (one element per dataset axis).
+            // Each VL element is fetched from the global heap and parsed as object reference
+            // addresses. Used by NetCDF-4 to encode HDF5 dimension scales.
+            DataType::VarLen {
+                is_string: false,
+                base_type,
+            } if matches!(base_type.as_ref(), DataType::Reference { .. }) => {
+                let ref_size = base_type.size() as usize;
+                let n = num_elements(&self.dataspace.dimensions) as usize;
+                let mut r = HDF5Reader::with_sizes(
+                    self.raw_value.clone(),
+                    size_of_offsets,
+                    size_of_lengths,
+                );
+                let mut refs: Vec<u64> = Vec::with_capacity(n);
+
+                for _ in 0..n {
+                    let length = r.read_u32()? as usize;
+                    let collection_addr = r.read_offset()?;
+                    let object_index = r.read_u32()?;
+
+                    if length == 0 || HDF5Reader::is_undef_addr(collection_addr, size_of_offsets) {
+                        refs.push(u64::MAX);
+                        continue;
+                    }
+
+                    let obj_data = heap::global::read_global_heap_object(
+                        reader,
+                        collection_addr,
+                        object_index,
+                        size_of_offsets,
+                        size_of_lengths,
+                    )
+                    .await?;
+
+                    // Take the first object reference; ignore extras.
+                    let addr = if obj_data.len() >= ref_size && ref_size == 8 {
+                        u64::from_le_bytes(obj_data[..8].try_into().unwrap_or([0xff; 8]))
+                    } else if obj_data.len() >= ref_size && ref_size == 4 {
+                        u64::from(u32::from_le_bytes(
+                            obj_data[..4].try_into().unwrap_or([0xff; 4]),
+                        ))
+                    } else {
+                        u64::MAX
+                    };
+                    refs.push(addr);
+                }
+
+                Ok(AttributeValue::ObjectRefs(refs))
+            }
+
             _ => Ok(self.decode()),
         }
     }

@@ -155,6 +155,7 @@ impl HDF5Group {
 
         HDF5Dataset::new(
             name.to_string(),
+            child.address,
             header,
             Arc::clone(&self.reader),
             Arc::clone(&self.raw_reader),
